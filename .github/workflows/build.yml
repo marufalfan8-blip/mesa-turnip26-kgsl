@@ -1,0 +1,75 @@
+name: build-turnip26-kgsl
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build cmake git curl ca-certificates \
+            python3-pip python3-mako python3-yaml python3-packaging \
+            bison flex \
+            libdrm-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libxcb-dri3-dev libxcb-present-dev libxcb-sync-dev \
+            libxcb-xfixes0-dev libxcb-randr0-dev libxcb-shm0-dev \
+            libxcb-keysyms1-dev libxshmfence-dev \
+            libvulkan-dev glslang-tools zlib1g-dev libzstd-dev
+          python3 -m pip install --break-system-packages --user 'meson>=1.4'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install Vulkan headers 1.4.363
+        run: |
+          curl -fsSL -o /tmp/vk.tar.gz \
+            https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.363.tar.gz
+          tar -xzf /tmp/vk.tar.gz -C /tmp
+          cmake -S /tmp/Vulkan-Headers-1.4.363 -B /tmp/vk-build \
+            -DCMAKE_INSTALL_PREFIX=/usr/local \
+            -DVULKAN_HEADERS_ENABLE_TESTS=OFF
+          sudo cmake --install /tmp/vk-build
+          grep -m1 VK_HEADER_VERSION /usr/local/include/vulkan/vulkan_core.h
+
+      - name: Build Mesa Turnip 26.3.1 (kgsl + X11 WSI)
+        run: |
+          curl -fsSL -o /tmp/mesa.tar.gz \
+            https://gitlab.freedesktop.org/mesa/mesa/-/archive/mesa-26.3.1/mesa-mesa-26.3.1.tar.gz
+          tar -xzf /tmp/mesa.tar.gz -C /tmp
+          meson setup build /tmp/mesa-mesa-26.3.1 \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Dgallium-drivers= \
+            -Dglx=disabled -Degl=disabled -Dgles2=disabled \
+            -Dplatforms=x11 \
+            -Dllvm=disabled -Dxmlconfig=disabled \
+            -Dbuildtype=release -Dstrip=true -Dtools=
+          ninja -C build src/freedreno/vulkan/libvulkan_freedreno.so
+
+      - name: Package artifact
+        run: |
+          mkdir -p out/lib out/share/vulkan/icd.d
+          cp build/src/freedreno/vulkan/libvulkan_freedreno.so out/lib/
+          cat > out/share/vulkan/icd.d/freedreno_icd.aarch64.json <<'JSON'
+          {
+              "ICD": {
+                  "api_version": "1.4.363",
+                  "library_path": "/opt/mesa-turnip26/lib/libvulkan_freedreno.so"
+              },
+              "file_format_version": "1.0.1"
+          }
+          JSON
+          tar -czf mesa-turnip26-kgsl-arm64.tar.gz -C out .
+          echo '--- WSI / external memory extensions ---'
+          strings out/lib/libvulkan_freedreno.so | grep -E \
+            '^VK_KHR_xcb_surface$|^VK_EXT_external_memory_dma_buf$|^VK_KHR_external_memory_fd$' || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-turnip26-kgsl-arm64
+          path: mesa-turnip26-kgsl-arm64.tar.gz
+          if-no-files-found: error
