@@ -20,6 +20,7 @@ jobs:
             libxcb-dri3-dev libxcb-present-dev libxcb-sync-dev \
             libxcb-xfixes0-dev libxcb-randr0-dev libxcb-shm0-dev \
             libxcb-keysyms1-dev libxshmfence-dev \
+            libwayland-dev wayland-protocols libwayland-bin \
             libvulkan-dev glslang-tools zlib1g-dev libzstd-dev
           python3 -m pip install --break-system-packages --user 'meson>=1.4'
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
@@ -35,7 +36,20 @@ jobs:
           sudo cmake --install /tmp/vk-build
           grep -m1 VK_HEADER_VERSION /usr/local/include/vulkan/vulkan_core.h
 
-      - name: Build Mesa Turnip 26.3.1 (kgsl + X11 WSI)
+      - name: Ensure wayland-protocols >= 1.41 for Mesa 26.3.1
+        run: |
+          WP_VER=$(pkg-config --modversion wayland-protocols 2>/dev/null || echo "0")
+          echo "System wayland-protocols: $WP_VER"
+          if dpkg --compare-versions "$WP_VER" lt "1.41"; then
+            curl -fsSL -o /tmp/wp.tar.gz \
+              https://gitlab.freedesktop.org/wayland/wayland-protocols/-/archive/1.44/wayland-protocols-1.44.tar.gz
+            tar -xzf /tmp/wp.tar.gz -C /tmp
+            meson setup /tmp/wp-build /tmp/wayland-protocols-1.44 -Dtests=false --prefix=/usr/local
+            sudo ninja -C /tmp/wp-build install
+          fi
+          pkg-config --modversion wayland-protocols
+
+      - name: Build Mesa Turnip 26.3.1 (kgsl + X11 + Wayland WSI)
         run: |
           curl -fsSL -o /tmp/mesa.tar.gz \
             https://gitlab.freedesktop.org/mesa/mesa/-/archive/mesa-26.3.1/mesa-mesa-26.3.1.tar.gz
@@ -45,7 +59,7 @@ jobs:
             -Dfreedreno-kmds=kgsl \
             -Dgallium-drivers= \
             -Dglx=disabled -Degl=disabled -Dgles2=disabled \
-            -Dplatforms=x11 \
+            -Dplatforms=x11,wayland \
             -Dllvm=disabled -Dxmlconfig=disabled \
             -Dbuildtype=release -Dstrip=true -Dtools=
           ninja -C build src/freedreno/vulkan/libvulkan_freedreno.so
@@ -58,18 +72,20 @@ jobs:
           {
               "ICD": {
                   "api_version": "1.4.363",
-                  "library_path": "/opt/mesa-turnip26/lib/libvulkan_freedreno.so"
+                  "library_path": "/opt/mesa-turnip26-wl/lib/libvulkan_freedreno.so"
               },
               "file_format_version": "1.0.1"
           }
           JSON
-          tar -czf mesa-turnip26-kgsl-arm64.tar.gz -C out .
+          tar -czf mesa-turnip26-kgsl-wl-arm64.tar.gz -C out .
           echo '--- WSI / external memory extensions ---'
           strings out/lib/libvulkan_freedreno.so | grep -E \
-            '^VK_KHR_xcb_surface$|^VK_EXT_external_memory_dma_buf$|^VK_KHR_external_memory_fd$' || true
+            '^VK_KHR_wayland_surface$|^VK_KHR_xcb_surface$|^VK_EXT_external_memory_dma_buf$|^VK_KHR_external_memory_fd$' || true
+          echo '--- Linked libraries ---'
+          ldd out/lib/libvulkan_freedreno.so | grep -E 'wayland|xcb|drm' || true
 
       - uses: actions/upload-artifact@v4
         with:
-          name: mesa-turnip26-kgsl-arm64
-          path: mesa-turnip26-kgsl-arm64.tar.gz
+          name: mesa-turnip26-kgsl-wl-arm64
+          path: mesa-turnip26-kgsl-wl-arm64.tar.gz
           if-no-files-found: error
